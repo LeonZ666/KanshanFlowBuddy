@@ -49,27 +49,40 @@ final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextPr
         url?.queryItems = [.init(name: "state", value: state), .init(name: "code_challenge", value: challenge)]
         guard let address = url?.url else { completion("登录服务地址无效。"); return }
         window = NSApp.keyWindow
-        let session = ASWebAuthenticationSession(url: address, callbackURLScheme: Self.callbackScheme) { [weak self] callback, _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == attempt else { return }
-                self.webSession = nil
-                guard let callback, callback.scheme == Self.callbackScheme, callback.host == "oauth",
-                      callback.path == "/callback",
-                      let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
-                      items.filter({ $0.name == "state" }).map(\.value) == [state],
-                      let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
-                    completion("知乎授权未完成。")
-                    return
-                }
-                self.exchange(code, verifier: verifier, state: state, backend: backend,
-                              attempt: attempt, completion: completion)
+        let handler = Self.makeCallbackHandler { [weak self] callback in
+            guard let self, self.generation == attempt else { return }
+            self.webSession = nil
+            guard let callback, callback.scheme == Self.callbackScheme, callback.host == "oauth",
+                  callback.path == "/callback",
+                  let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+                  items.filter({ $0.name == "state" }).map(\.value) == [state],
+                  let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+                completion("知乎授权未完成。")
+                return
             }
+            self.exchange(code, verifier: verifier, state: state, backend: backend,
+                          attempt: attempt, completion: completion)
         }
+        let session = ASWebAuthenticationSession(
+            url: address,
+            callbackURLScheme: Self.callbackScheme,
+            completionHandler: handler
+        )
         session.presentationContextProvider = self
         webSession = session
         if !session.start() {
             webSession = nil
             completion("无法打开知乎授权窗口。")
+        }
+    }
+
+    private nonisolated static func makeCallbackHandler(
+        _ onCallback: @escaping @MainActor @Sendable (URL?) -> Void
+    ) -> ASWebAuthenticationSession.CompletionHandler {
+        { callback, _ in
+            Task { @MainActor in
+                onCallback(callback)
+            }
         }
     }
 

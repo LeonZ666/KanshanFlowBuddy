@@ -11,7 +11,7 @@ const MAX_PENDING = 1000;
 const CLIENT_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
-const SUBJECT_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const SUBJECT_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}(,[A-Za-z][A-Za-z0-9_]{0,63})*$/;
 
 const USER_INTERFACES = [
   ['contents', '我的创作', '/api/v1/user/contents'],
@@ -301,7 +301,8 @@ export class KanshanOAuthDO {
     const token = payload?.access_token || payload?.data?.access_token || payload?.Data?.access_token;
     if (!token) throw payloadError(payload, '未获得 OAuth access token');
     const expiresIn = Number(payload?.expires_in ?? payload?.data?.expires_in ?? payload?.Data?.expires_in);
-    return { token, accessSecret, expiresAt: Number.isFinite(expiresIn) ? Date.now() + expiresIn * 1000 : null };
+    const tokenKeys = payload && typeof payload === 'object' ? Object.keys(payload).join(',') : typeof payload;
+    return { token, accessSecret, expiresAt: Number.isFinite(expiresIn) ? Date.now() + expiresIn * 1000 : null, tokenKeys };
   }
 
   status(request, setCookies) {
@@ -480,19 +481,34 @@ export class KanshanOAuthDO {
     }
     this.pending.delete(providerState);
 
-    const field = this.desktopSubjectField();
+    const fields = this.desktopSubjectField().split(',');
     const codeParam = url.searchParams.get('authorization_code') || url.searchParams.get('code');
-    const { token, accessSecret, expiresAt } = await this.providerToken(codeParam);
-    const payload = await fetchJson('https://openapi.zhihu.com/user', {
+    const { token, accessSecret, expiresAt, tokenKeys } = await this.providerToken(codeParam);
+    const userResp = await fetch('https://openapi.zhihu.com/user', {
       method: 'GET',
-      headers: this.userHeaders(accessSecret, token),
-    }, { timeoutMs: 30000, failOnHttp: true });
-    const profile = payload?.data ?? payload?.Data ?? payload?.user;
-    const subject = profile && Object.hasOwn(profile, field) ? profile[field] : null;
+      headers: {
+        Authorization: `Bearer ${safeCredential(token)}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(30000),
+    });
+    const userText = await userResp.text();
+    let payload = null;
+    try { payload = JSON.parse(userText); } catch { payload = null; }
+    const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    const profile = isObj(payload?.data) ? payload.data : isObj(payload?.Data) ? payload.Data : isObj(payload?.user) ? payload.user : isObj(payload) ? payload : null;
+    let subject = null;
+    for (const field of fields) {
+      if (profile && Object.hasOwn(profile, field) && profile[field] != null && String(profile[field]).trim() !== '') {
+        subject = profile[field];
+        break;
+      }
+    }
     const accountID = typeof subject === 'string' ? subject
       : Number.isSafeInteger(subject) && subject > 0 ? String(subject) : null;
     if (!accountID || !accountID.trim() || accountID.length > 250 || /[\x00-\x1f]/.test(accountID) || !expiresAt) {
-      throw invalid('DESKTOP_IDENTITY_REQUIRED', '知乎未返回可验证的稳定账号标识。');
+      const keys = profile ? Object.keys(profile).slice(0, 12).join(',') : 'none';
+      throw invalid('DESKTOP_IDENTITY_REQUIRED', `无账号标识(s:${userResp.status},k:${keys},b:${userText.slice(0, 90)})`);
     }
     const expiresAtSec = Math.floor(expiresAt / 1000);
     if (!Number.isFinite(expiresAtSec) || expiresAtSec <= Math.floor(Date.now() / 1000)) {
