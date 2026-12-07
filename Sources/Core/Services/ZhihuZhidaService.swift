@@ -21,10 +21,19 @@ public final class ZhihuZhidaService: @unchecked Sendable {
     }
 
     func assistantCompletion(system: String, context: String, model: String, secret: String) async throws -> String {
+        try await assistantCompletion(system: system, context: context, model: model, credential: .directSecret(secret))
+    }
+
+    func assistantCompletion(
+        system: String,
+        context: String,
+        model: String,
+        credential: ZhihuAuthCredential
+    ) async throws -> String {
         try await requestCompletion(
             messages: [.init(role: "system", content: system), .init(role: "user", content: context)],
             model: model,
-            accessSecret: secret
+            credential: credential
         )
     }
 
@@ -104,16 +113,34 @@ public final class ZhihuZhidaService: @unchecked Sendable {
         model: String,
         accessSecret: String
     ) async throws -> String {
-        let trimmedSecret = accessSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSecret.isEmpty else { throw ZhihuAPIError.missingSecret }
-        guard let url = URL(string: Self.endpoint) else { throw ZhihuAPIError.invalidURL }
+        try await requestCompletion(messages: messages, model: model, credential: .directSecret(accessSecret))
+    }
 
+    private func requestCompletion(
+        messages: [ZhidaMessage],
+        model: String,
+        credential: ZhihuAuthCredential
+    ) async throws -> String {
         let payload = ZhidaRequestBody(model: model, messages: messages, stream: false)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(trimmedSecret)", forHTTPHeaderField: "Authorization")
-        request.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-Request-Timestamp")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var request: URLRequest
+        switch credential {
+        case let .directSecret(accessSecret):
+            let trimmedSecret = accessSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedSecret.isEmpty else { throw ZhihuAPIError.missingSecret }
+            guard let url = URL(string: Self.endpoint) else { throw ZhihuAPIError.invalidURL }
+            request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(trimmedSecret)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-Request-Timestamp")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        case let .oauthProxy(backend, token):
+            let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedToken.isEmpty else { throw ZhihuAPIError.missingSecret }
+            request = URLRequest(url: backend.appendingPathComponent("api/desktop/zhida"))
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         request.httpBody = try JSONEncoder().encode(payload)
 
         let (data, response) = try await session.data(for: request)

@@ -1,5 +1,11 @@
 import Foundation
 
+/// 知乎开放平台鉴权凭证：支持本地直连 Access Secret 或已登录知乎 OAuth 的服务端代理
+public enum ZhihuAuthCredential: Equatable, Sendable {
+    case directSecret(String)
+    case oauthProxy(backend: URL, sessionToken: String)
+}
+
 public struct ZhihuSearchHit: Codable, Equatable, Sendable {
     public let title: String
     public let contentType: String
@@ -97,9 +103,10 @@ public final class ZhihuSearchService: @unchecked Sendable {
     }
 
     public func search(query: String, count: Int = 5, accessSecret: String) async throws -> (hits: [ZhihuSearchHit], fromCache: Bool) {
-        let trimmedSecret = accessSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSecret.isEmpty else { throw ZhihuAPIError.missingSecret }
+        try await search(query: query, count: count, credential: .directSecret(accessSecret))
+    }
 
+    public func search(query: String, count: Int = 5, credential: ZhihuAuthCredential) async throws -> (hits: [ZhihuSearchHit], fromCache: Bool) {
         let cleanedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedQuery.isEmpty else { return ([], false) }
 
@@ -110,18 +117,41 @@ public final class ZhihuSearchService: @unchecked Sendable {
             return (entry.hits, true)
         }
 
-        var components = URLComponents(string: Self.searchEndpoint)
-        components?.queryItems = [
-            URLQueryItem(name: "Query", value: cleanedQuery),
-            URLQueryItem(name: "Count", value: String(min(max(count, 1), 10)))
-        ]
-        guard let url = components?.url else { throw ZhihuAPIError.invalidURL }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(trimmedSecret)", forHTTPHeaderField: "Authorization")
-        request.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-Request-Timestamp")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let request: URLRequest
+        switch credential {
+        case let .directSecret(rawSecret):
+            let trimmedSecret = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedSecret.isEmpty else { throw ZhihuAPIError.missingSecret }
+            var components = URLComponents(string: Self.searchEndpoint)
+            components?.queryItems = [
+                URLQueryItem(name: "Query", value: cleanedQuery),
+                URLQueryItem(name: "Count", value: String(min(max(count, 1), 10)))
+            ]
+            guard let url = components?.url else { throw ZhihuAPIError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(trimmedSecret)", forHTTPHeaderField: "Authorization")
+            req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-Request-Timestamp")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request = req
+        case let .oauthProxy(backend, token):
+            let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedToken.isEmpty else { throw ZhihuAPIError.missingSecret }
+            var components = URLComponents(
+                url: backend.appendingPathComponent("api/desktop/search"),
+                resolvingAgainstBaseURL: false
+            )
+            components?.queryItems = [
+                URLQueryItem(name: "Query", value: cleanedQuery),
+                URLQueryItem(name: "Count", value: String(min(max(count, 1), 10)))
+            ]
+            guard let url = components?.url else { throw ZhihuAPIError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            request = req
+        }
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

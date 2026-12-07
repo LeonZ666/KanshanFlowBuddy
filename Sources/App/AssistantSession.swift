@@ -448,11 +448,10 @@ final class AssistantSession: ObservableObject {
         }
 
         let onlineConfig = currentOnlineLLMConfig()
-        let zhihuSecret = KeychainHelper.loadAccessSecret()
-        let hasZhihuSecret = zhihuSecret?.isEmpty == false
+        let zhihuCredential = currentZhihuCredential()
 
-        guard onlineConfig != nil || hasZhihuSecret else {
-            report("请先在设置中配置在线模型 API Key（或知乎 Access Secret），然后重试。")
+        guard onlineConfig != nil || zhihuCredential != nil else {
+            report("请先在右上角用知乎账号登录，或在设置中配置在线模型 API Key，然后重试。")
             return
         }
 
@@ -473,7 +472,7 @@ final class AssistantSession: ObservableObject {
                         timePeriod: .current(),
                         memories: currentMemories,
                         onlineConfig: onlineConfig,
-                        secret: zhihuSecret,
+                        credential: zhihuCredential,
                         onDelta: streamingTurnID.map { targetID in
                             { @Sendable [weak self] partial in
                                 await MainActor.run {
@@ -492,7 +491,7 @@ final class AssistantSession: ObservableObject {
                     self.remember(spoken, reply: reply)
                     self.report(reply)
                 case .needsPlanning, .instantGreeting:
-                    try await self.process(spoken, onlineConfig: onlineConfig, secret: zhihuSecret, id: id)
+                    try await self.process(spoken, onlineConfig: onlineConfig, credential: zhihuCredential, id: id)
                 }
             } catch {
                 guard self.requestID == id, !Task.isCancelled else { return }
@@ -516,7 +515,7 @@ final class AssistantSession: ObservableObject {
     private func process(
         _ text: String,
         onlineConfig: OpenAICompatibleChatService.Configuration?,
-        secret: String?,
+        credential: ZhihuAuthCredential?,
         id: UUID
     ) async throws {
         let files = try workspace.files()
@@ -539,7 +538,7 @@ final class AssistantSession: ObservableObject {
         最近交付文件（由新到旧）：\(project?.deliveries.suffix(3).reversed().map(\.filename).joined(separator: "、") ?? "")
         最近对话：\(history.suffix(8).joined(separator: "\n"))
         """
-        let plan = try await research.plan(context: context, model: model, onlineConfig: onlineConfig, secret: secret)
+        let plan = try await research.plan(context: context, model: model, onlineConfig: onlineConfig, credential: credential)
         try check(id)
         if let chatReply = plan.chatReply?.trimmingCharacters(in: .whitespacesAndNewlines),
            !chatReply.isEmpty,
@@ -577,10 +576,10 @@ final class AssistantSession: ObservableObject {
         var warning: String?
         var evidence = sources
         var searchedZhihu = false
-        if !plan.queries.isEmpty, let secret, !secret.isEmpty {
+        if !plan.queries.isEmpty, let credential {
             searchedZhihu = true
             message = "去知乎翻翻相关经验…"
-            let result = try await research.collect(plan.queries, secret: secret)
+            let result = try await research.collect(plan.queries, credential: credential)
             try check(id)
             evidence = Array(result.0.prefix(10))
             if evidence.isEmpty { warning = "这次没有获取到可核对的知乎来源。" }
@@ -592,7 +591,7 @@ final class AssistantSession: ObservableObject {
             evidence: evidence,
             model: model,
             onlineConfig: onlineConfig,
-            secret: secret
+            credential: credential
         )
         try check(id)
         if let newDraft = result.draft, !newDraft.isEmpty {
@@ -686,6 +685,13 @@ final class AssistantSession: ObservableObject {
 
     private func removeEmptyStreamingTurnIfNeeded() {
         turns.removeAll { $0.role == .assistant && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private func currentZhihuCredential() -> ZhihuAuthCredential? {
+        if let secret = KeychainHelper.loadAccessSecret(), !secret.isEmpty {
+            return .directSecret(secret)
+        }
+        return account.proxyCredential
     }
 
     private func currentOnlineLLMConfig() -> OpenAICompatibleChatService.Configuration? {

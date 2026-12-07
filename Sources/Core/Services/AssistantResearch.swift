@@ -134,14 +134,14 @@ final class AssistantResearch: Sendable {
         self.search = search
     }
 
-    /// 普通闲聊快速通道：优先走在线 OpenAI 兼容模型流式回复，未配置时回退知乎直答 fast 模型
+    /// 普通闲聊快速通道：优先走在线 OpenAI 兼容模型流式回复，未配置时回退知乎直答 fast 模型（支持本地 Secret 或登录代理）
     func chat(
         input: String,
         history: [String],
         timePeriod: ConversationRouter.TimePeriod,
         memories: [String] = [],
         onlineConfig: OpenAICompatibleChatService.Configuration? = nil,
-        secret: String? = nil,
+        credential: ZhihuAuthCredential? = nil,
         onDelta: (@Sendable (String) async -> Void)? = nil
     ) async throws -> String {
         let memoryBlock = memories.isEmpty
@@ -183,7 +183,7 @@ final class AssistantResearch: Sendable {
             }
         }
 
-        guard let secret, !secret.isEmpty else {
+        guard let credential else {
             throw OpenAICompatibleChatService.ServiceError.invalidConfiguration
         }
         let historyBlock = history.isEmpty ? "（刚开场）" : history.suffix(8).joined(separator: "\n")
@@ -193,7 +193,7 @@ final class AssistantResearch: Sendable {
 
         用户刚说：\(input)
         """
-        let raw = try await complete(system, context, Self.fastModel, secret, stage: .drafting, useFastSession: true)
+        let raw = try await complete(system, context, Self.fastModel, credential, stage: .drafting, useFastSession: true)
         return Self.cleanSpokenText(raw)
     }
 
@@ -201,7 +201,7 @@ final class AssistantResearch: Sendable {
         context: String,
         model: String,
         onlineConfig: OpenAICompatibleChatService.Configuration? = nil,
-        secret: String? = nil
+        credential: ZhihuAuthCredential? = nil
     ) async throws -> AssistantPlan {
         let system = """
         你为中文桌面搭子「看山」做单轮快速分流。只输出单个合法 JSON 对象，第一个字符必须是 `{`（不要使用 Markdown 代码块或任何额外解释）。
@@ -221,15 +221,15 @@ final class AssistantResearch: Sendable {
                 config: onlineConfig,
                 temperature: 0.2
             )
-        } else if let secret, !secret.isEmpty {
-            raw = try await complete(system, context, Self.fastModel, secret, stage: .planning, useFastSession: true)
+        } else if let credential {
+            raw = try await complete(system, context, Self.fastModel, credential, stage: .planning, useFastSession: true)
         } else {
             throw OpenAICompatibleChatService.ServiceError.invalidConfiguration
         }
         return Self.decodePlan(raw, fallbackRequest: Self.extractRequest(from: context))
     }
 
-    func collect(_ queries: [String], secret: String) async throws -> ([AssistantEvidence], Int) {
+    func collect(_ queries: [String], credential: ZhihuAuthCredential) async throws -> ([AssistantEvidence], Int) {
         var sources: [AssistantEvidence] = []
         var failed = 0
         for query in Array(queries.prefix(3)) {
@@ -237,7 +237,7 @@ final class AssistantResearch: Sendable {
             let safeQuery = QueryRefiner.refineForZhihuSearch(PrivacySanitizer.sanitize(query).sanitizedText)
             guard !safeQuery.isEmpty else { continue }
             do {
-                let (hits, _) = try await search.search(query: safeQuery, count: 5, accessSecret: secret)
+                let (hits, _) = try await search.search(query: safeQuery, count: 5, credential: credential)
                 for hit in hits {
                     guard let url = URL(string: hit.url), url.scheme == "https", let host = url.host,
                           host == "zhihu.com" || host.hasSuffix(".zhihu.com"),
@@ -259,7 +259,7 @@ final class AssistantResearch: Sendable {
         evidence: [AssistantEvidence],
         model: String,
         onlineConfig: OpenAICompatibleChatService.Configuration? = nil,
-        secret: String? = nil
+        credential: ZhihuAuthCredential? = nil
     ) async throws -> AssistantReply {
         let references = evidence.enumerated().map { index, source in
             "[\(index + 1)] \(source.title) | \(source.author) | \(source.url.absoluteString)\n\(source.text)"
@@ -280,8 +280,8 @@ final class AssistantResearch: Sendable {
                 config: onlineConfig,
                 temperature: 0.6
             )
-        } else if let secret, !secret.isEmpty {
-            raw = try await complete(system, userContent, model, secret, stage: .drafting)
+        } else if let credential {
+            raw = try await complete(system, userContent, model, credential, stage: .drafting)
         } else {
             throw OpenAICompatibleChatService.ServiceError.invalidConfiguration
         }
@@ -418,11 +418,11 @@ final class AssistantResearch: Sendable {
         return stripped.isEmpty ? "我在呢，有什么想聊的随时说。" : stripped
     }
 
-    private func complete(_ system: String, _ context: String, _ model: String, _ secret: String,
+    private func complete(_ system: String, _ context: String, _ model: String, _ credential: ZhihuAuthCredential,
                           stage: AssistantResearchError.Stage, useFastSession: Bool = false) async throws -> String {
         do {
             let client = useFastSession ? fastZhida : zhida
-            return try await client.assistantCompletion(system: system, context: context, model: model, secret: secret)
+            return try await client.assistantCompletion(system: system, context: context, model: model, credential: credential)
         } catch {
             try Task.checkCancellation()
             throw AssistantResearchError.request(stage, error)

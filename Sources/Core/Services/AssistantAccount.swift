@@ -62,6 +62,14 @@ final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextPr
         currentIdentity?.accountID
     }
 
+    /// 已通过知乎 OAuth 登录时，可直接通过公网 Workers 鉴权代理调用知乎搜索与直答，免手动配置 Access Secret
+    var proxyCredential: ZhihuAuthCredential? {
+        guard let backend, let identity = currentIdentity, !identity.sessionToken.isEmpty else {
+            return nil
+        }
+        return .oauthProxy(backend: backend, sessionToken: identity.sessionToken)
+    }
+
     private var currentIdentity: Identity? {
         guard let stored = KeychainHelper.load(account: Self.keychainAccount),
               let identity = try? JSONDecoder().decode(Identity.self, from: Data(stored.utf8)),

@@ -608,7 +608,7 @@ private struct ZhihuConnectionSettings: View {
                         .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
                 }
-                Text("用于知乎搜索和直答。凭证存储在系统钥匙串。")
+                Text("已通过知乎登录时可直接使用知乎搜索与直答，无需手动配置 Access Secret；如需使用个人独立额度，可在此填写覆盖。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 HStack(spacing: KanshanTheme.controlSpacing) {

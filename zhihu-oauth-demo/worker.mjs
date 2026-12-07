@@ -220,6 +220,7 @@ export class KanshanOAuthDO {
     this.pending = new Map();
     this.tickets = new Map();
     this.desktopSessions = new Map();
+    this.desktopRateLimits = new Map();
   }
 
   getRedirectUri() {
@@ -564,7 +565,7 @@ export class KanshanOAuthDO {
     return { accountID: ticket.accountID, sessionToken, expiresAt: ticket.expiresAt };
   }
 
-  async desktopContext(request) {
+  async requireDesktopSession(request) {
     const auth = request.headers.get('authorization') || '';
     const match = auth.match(/^Bearer\s+([A-Za-z0-9._~-]{16,128})$/);
     if (!match) throw invalid('DESKTOP_TICKET_INVALID', '缺少有效的桌面登录会话。');
@@ -575,6 +576,23 @@ export class KanshanOAuthDO {
       this.desktopSessions.delete(sessionKey);
       throw invalid('DESKTOP_TICKET_INVALID', '桌面登录会话已过期，请重新用知乎登录。');
     }
+    return session;
+  }
+
+  enforceDesktopRateLimit(accountID, limitPerMinute = 25) {
+    const now = Date.now();
+    const windowMs = 60 * 1000;
+    const prev = this.desktopRateLimits.get(accountID) || [];
+    const recent = prev.filter((ts) => now - ts < windowMs);
+    if (recent.length >= limitPerMinute) {
+      throw invalid('DESKTOP_BUSY', '请求过于频繁，请稍候片刻再试。');
+    }
+    recent.push(now);
+    this.desktopRateLimits.set(accountID, recent);
+  }
+
+  async desktopContext(request) {
+    const session = await this.requireDesktopSession(request);
 
     const extractItems = (payload) => {
       const list = Array.isArray(payload?.Data?.Items) ? payload.Data.Items : [];
@@ -609,6 +627,69 @@ export class KanshanOAuthDO {
       favlists,
       collections,
     };
+  }
+
+  async desktopSearchProxy(request, url) {
+    const session = await this.requireDesktopSession(request);
+    this.enforceDesktopRateLimit(session.accountID, 25);
+    const query = (url.searchParams.get('Query') || '').trim();
+    const countRaw = Number(url.searchParams.get('Count') || '5');
+    const count = Number.isFinite(countRaw) ? Math.min(Math.max(Math.floor(countRaw), 1), 10) : 5;
+    if (!query || query.length > 300) {
+      throw invalid('INVALID_DESKTOP_REQUEST', '检索关键词无效。');
+    }
+    const target = new URL('https://developer.zhihu.com/api/v1/content/zhihu_search');
+    target.searchParams.set('Query', query);
+    target.searchParams.set('Count', String(count));
+    const upstream = await fetch(target.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${safeCredential(session.accessSecret)}`,
+        'X-Request-Timestamp': String(Math.floor(Date.now() / 1000)),
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await upstream.text();
+    return new Response(text, {
+      status: upstream.status,
+      headers: baseHeaders('application/json; charset=utf-8'),
+    });
+  }
+
+  async desktopZhidaProxy(request) {
+    const session = await this.requireDesktopSession(request);
+    this.enforceDesktopRateLimit(session.accountID, 25);
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength > 131072) {
+      throw invalid('INVALID_DESKTOP_REQUEST', '请求内容超出大小限制。');
+    }
+    let body;
+    try {
+      body = JSON.parse(new TextDecoder().decode(buffer));
+    } catch {
+      throw invalid('INVALID_DESKTOP_REQUEST', '请求体必须是合法 JSON。');
+    }
+    const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : 'zhida-fast-1p5';
+    const messages = Array.isArray(body?.messages) ? body.messages : null;
+    if (!messages || messages.length === 0) {
+      throw invalid('INVALID_DESKTOP_REQUEST', '缺少有效的对话消息。');
+    }
+    const upstream = await fetch('https://developer.zhihu.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${safeCredential(session.accessSecret)}`,
+        'X-Request-Timestamp': String(Math.floor(Date.now() / 1000)),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model, messages, stream: false }),
+      signal: AbortSignal.timeout(60000),
+    });
+    const text = await upstream.text();
+    return new Response(text, {
+      status: upstream.status,
+      headers: baseHeaders('application/json; charset=utf-8'),
+    });
   }
 
   async fetch(request) {
@@ -650,6 +731,20 @@ export class KanshanOAuthDO {
       if (request.method === 'GET' && url.pathname === '/api/desktop/context') {
         try {
           return jsonResponse(200, await this.desktopContext(request));
+        } catch (error) {
+          return desktopError(error);
+        }
+      }
+      if (request.method === 'GET' && url.pathname === '/api/desktop/search') {
+        try {
+          return await this.desktopSearchProxy(request, url);
+        } catch (error) {
+          return desktopError(error);
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/desktop/zhida') {
+        try {
+          return await this.desktopZhidaProxy(request);
         } catch (error) {
           return desktopError(error);
         }
