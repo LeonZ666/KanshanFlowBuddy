@@ -17,12 +17,29 @@ final class AssistantResearchTests: XCTestCase {
     }
 
     func testInvalidPlanCannotChooseFilesOrSave() {
-        let plan = AssistantResearch.decodePlan(#"{"queries":"找采访经验","file":"笔记.md","saveName":"结果.md"}"#)
+        let plan = AssistantResearch.decodePlan(
+            #"{"queries":"找采访经验","file":"笔记.md","saveName":"结果.md"}"#,
+            fallbackRequest: "帮我查一下采访经验"
+        )
         XCTAssertTrue(plan.queries.isEmpty)
         XCTAssertNil(plan.file)
         XCTAssertNil(plan.saveName)
         XCTAssertEqual(plan.saveOnly, false)
         XCTAssertNotNil(plan.clarification)
+    }
+
+    func testPlainTextPlanDegradesSafelyToSearchQuery() {
+        let raw = """
+        ### 制作 App 的核心步骤
+        1. 明确目标平台与核心功能
+        2. 选择技术栈并搭建原型
+        """
+        let plan = AssistantResearch.decodePlan(raw, fallbackRequest: "我想做个 app")
+        XCTAssertFalse(plan.queries.isEmpty)
+        XCTAssertNil(plan.file)
+        XCTAssertNil(plan.saveName)
+        XCTAssertEqual(plan.saveOnly, false)
+        XCTAssertNil(plan.clarification)
     }
 
     func testPartialPlanWithOnlyClarificationIsUseful() {
