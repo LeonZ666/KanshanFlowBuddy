@@ -1,0 +1,160 @@
+import AppKit
+import AuthenticationServices
+import CryptoKit
+
+/// The application backend owns the registered Zhihu redirect and exchanges the
+/// provider authorization code. Only this application's session reaches the Mac.
+@MainActor
+final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextProviding {
+    struct Identity: Codable {
+        let accountID: String
+        let sessionToken: String
+        let expiresAt: Double
+    }
+
+    private static let keychainAccount = "assistant.zhihu.session"
+    private static let callbackScheme = "kanshan-assistant"
+    private var webSession: ASWebAuthenticationSession?
+    private var request: Task<Void, Never>?
+    private var generation = UUID()
+    private weak var window: NSWindow?
+    private let backend: URL? = {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "KanshanOAuthBackendURL") as? String,
+              let url = URL(string: value), url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }()
+
+    var accountID: String? {
+        guard let stored = KeychainHelper.load(account: Self.keychainAccount),
+              let identity = try? JSONDecoder().decode(Identity.self, from: Data(stored.utf8)),
+              identity.expiresAt > Date().timeIntervalSince1970 else { return nil }
+        return identity.accountID
+    }
+
+    func login(completion: @escaping (String?) -> Void) {
+        cancel()
+        guard let backend else {
+            completion("此版本尚未配置知乎登录服务，仍可使用游客会话。")
+            return
+        }
+        let verifier = UUID().uuidString + UUID().uuidString
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let state = UUID().uuidString
+        let attempt = generation
+        var url = URLComponents(url: backend.appendingPathComponent("start"), resolvingAgainstBaseURL: false)
+        url?.queryItems = [.init(name: "state", value: state), .init(name: "code_challenge", value: challenge)]
+        guard let address = url?.url else { completion("登录服务地址无效。"); return }
+        window = NSApp.keyWindow
+        let session = ASWebAuthenticationSession(url: address, callbackURLScheme: Self.callbackScheme) { [weak self] callback, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == attempt else { return }
+                self.webSession = nil
+                guard let callback, callback.scheme == Self.callbackScheme, callback.host == "oauth",
+                      callback.path == "/callback",
+                      let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
+                      items.filter({ $0.name == "state" }).map(\.value) == [state],
+                      let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+                    completion("知乎授权未完成。")
+                    return
+                }
+                self.exchange(code, verifier: verifier, state: state, backend: backend,
+                              attempt: attempt, completion: completion)
+            }
+        }
+        session.presentationContextProvider = self
+        webSession = session
+        if !session.start() {
+            webSession = nil
+            completion("无法打开知乎授权窗口。")
+        }
+    }
+
+    private func exchange(_ code: String, verifier: String, state: String, backend: URL,
+                          attempt: UUID, completion: @escaping (String?) -> Void) {
+        request = Task {
+            do {
+                var request = URLRequest(url: backend.appendingPathComponent("exchange"), timeoutInterval: 20)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(["code": code, "verifier": verifier, "state": state])
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard generation == attempt, !Task.isCancelled else { return }
+                guard let status = response as? HTTPURLResponse, status.statusCode == 200,
+                      let identity = try? JSONDecoder().decode(Identity.self, from: data),
+                      !identity.accountID.isEmpty, !identity.sessionToken.isEmpty,
+                      identity.expiresAt > Date().timeIntervalSince1970,
+                      KeychainHelper.save(String(decoding: data, as: UTF8.self), account: Self.keychainAccount) else {
+                    completion("登录会话无效或无法保存。")
+                    return
+                }
+                completion(nil)
+            } catch {
+                if generation == attempt { completion("无法连接知乎登录服务。") }
+            }
+        }
+    }
+
+    func cancel() {
+        generation = UUID()
+        request?.cancel()
+        request = nil
+        webSession?.cancel()
+        webSession = nil
+    }
+
+    func logout() -> Bool {
+        cancel()
+        return KeychainHelper.delete(account: Self.keychainAccount)
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        window ?? NSApp.keyWindow ?? ASPresentationAnchor()
+    }
+}
+
+@MainActor
+final class AssistantMemory {
+    struct Record: Codable {
+        let task: String
+        let filename: String
+        let sources: [URL]
+    }
+
+    struct Project: Codable {
+        var preferences: [String] = []
+        var latest: Record?
+    }
+
+    func load(account: String, directory: URL) throws -> Project {
+        let file = try storageURL(account: account, directory: directory)
+        do {
+            return try JSONDecoder().decode(Project.self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return Project()
+        }
+    }
+
+    func save(_ project: Project, account: String, directory: URL) throws {
+        let file = try storageURL(account: account, directory: directory)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(project).write(to: file, options: .atomic)
+    }
+
+    private func storageURL(account: String, directory: URL) throws -> URL {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let accountKey = digest(account)
+        let projectKey = digest(directory.resolvingSymlinksInPath().standardizedFileURL.path)
+        return support.appendingPathComponent("KanshanFlowBuddy/Memory", isDirectory: true)
+            .appendingPathComponent(accountKey, isDirectory: true)
+            .appendingPathComponent("\(projectKey).json")
+    }
+
+    private func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}

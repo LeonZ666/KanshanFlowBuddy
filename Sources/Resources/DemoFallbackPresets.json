@@ -1,0 +1,56 @@
+[
+  {
+    "id": "swiftui-floating-window",
+    "category": "SwiftUI 悬浮窗排障",
+    "keywords": ["swiftui", "nswindow", "nspanel", "悬浮窗", "点击穿透", "borderless", "输入框", "xcode", "编译", "报错", "canbecomekey", "获焦", "聚焦"],
+    "card": {
+      "problem_summary": "无边框悬浮窗无法获焦或点击异常",
+      "practical_view": "高赞答主实测：把 NSWindow 换成 NSPanel 子类并重写 canBecomeKey=true，TextField 立刻能聚焦打字。",
+      "skeptic_view": "评论区泼冷水：别顺手开 isMovableByWindowBackground，它会吞掉 SwiftUI 按钮点击，拖拽必须自己做位移阈值。",
+      "source_title": "macOS SwiftUI 无边框透明悬浮窗点击穿透与输入失焦踩坑复盘",
+      "source_url": "https://www.zhihu.com/search?type=content&q=macOS%20SwiftUI%20NSPanel%20canBecomeKey%20%E6%82%AC%E6%B5%AE%E7%AA%97",
+      "micro_action": "给面板类加 override var canBecomeKey: Bool { true }，重新运行后点一次输入框验证。",
+      "kanshan_remark": "窗口都不肯当 Key，输入框当然跟你装哑巴。"
+    },
+    "follow_up_replies": {
+      "practical": "把拖拽从窗口背景挪到自绘区域：mouseDown 存起点，mouseDragged 累计位移超过 4pt 才判定拖拽，否则在 mouseUp 当单击处理，两者就不抢事件了。",
+      "skeptic": "还有一个坑：nonactivatingPanel 与 canBecomeKey 是两件事。面板能当 Key 也不代表应用被激活，热键呼出时不调 NSApp.activate，光标照样进不去输入框。"
+    }
+  },
+  {
+    "id": "indie-pricing",
+    "category": "独立开发出海定价",
+    "keywords": ["出海", "定价", "订阅", "买断", "独立开发", "saas", "pricing", "paddle", "stripe", "变现", "商业", "终身"],
+    "card": {
+      "problem_summary": "独立开发工具首发买断还是订阅",
+      "practical_view": "出海实操派复盘：首发先上「早期买断 + 含 1 年更新」，现金流和口碑回笼最快，再叠加 AI 额度包。",
+      "skeptic_view": "评论区泼冷水：买断遇上按次计费的 AI 成本就是慢性亏损，重度用户三个月就能把你一次性收入烧穿。",
+      "source_title": "独立开发产品出海，前期该选终身买断制还是订阅制？",
+      "source_url": "https://www.zhihu.com/search?type=content&q=%E7%8B%AC%E7%AB%8B%E5%BC%80%E5%8F%91%E5%87%BA%E6%B5%B7%20%E8%AE%A2%E9%98%85%E5%88%B6%20%E4%B9%B0%E6%96%AD%E5%88%B6",
+      "micro_action": "算一张表：单用户月均 API 成本 ×18，低于这个数的买断价直接否掉。",
+      "kanshan_remark": "别在用户还没爱上产品前，先用订阅制吓跑他。"
+    },
+    "follow_up_replies": {
+      "practical": "那就把额度拆出来：买断只含本地功能与固定次数的云端调用，超出部分卖额度包。定价页写明包含多少次，用户心里有数，你也不用替重度用户垫成本。",
+      "skeptic": "先问自己能不能承诺「终身」。你用的模型接口一旦涨价或下线，买断用户会拿着承诺来找你；这不是定价问题，是你根本控制不了的上游风险。"
+    }
+  },
+  {
+    "id": "gba-crossborder-compliance",
+    "category": "湾区跨境合规避坑",
+    "keywords": ["跨境", "大湾区", "粤港澳", "深圳", "香港", "合规", "隐私", "选品", "出海", "税务", "支付", "收款", "数据"],
+    "card": {
+      "problem_summary": "粤港澳双城产品合规与数据边界",
+      "practical_view": "湾区实操派做法：行为原始日志全部留在端上，只上传用户主动触发且已脱敏的那一段文本。",
+      "skeptic_view": "评论区泼冷水：真正被卡的多是个人主体收款，不是技术方案；主体与结算路径没理清，脱敏做得再干净也上不了架。",
+      "source_title": "粤港澳大湾区个人开发者出海与跨境数据合规避坑指南",
+      "source_url": "https://www.zhihu.com/search?type=content&q=%E7%B2%A4%E6%B8%AF%E6%BE%B3%20%E8%B7%A8%E5%A2%83%E5%90%88%E8%A7%84%20%E6%95%B0%E6%8D%AE%E5%87%BA%E5%A2%83",
+      "micro_action": "用 5 分钟抓一次自己应用的出网请求，确认没有按键字符与凭据随包发出。",
+      "kanshan_remark": "深圳的夜还长，搞定这 5 分钟就去喝碗糖水吧。"
+    },
+    "follow_up_replies": {
+      "practical": "抓包就够用：Charles 或 Proxyman 开着跑一遍完整流程，逐个看 request body。确认只有你主动提交的那段文本出网，截图存档当合规材料。",
+      "skeptic": "别把脱敏当免责。只要你把用户文本传给第三方模型，隐私政策里就必须写清接收方和用途；少了这段披露，技术上再干净也算没告知。"
+    }
+  }
+]

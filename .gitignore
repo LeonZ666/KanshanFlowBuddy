@@ -1,0 +1,10 @@
+.DS_Store
+.build-debug/
+.build-release/
+dist/
+KanshanFlowBuddy.xcodeproj/xcuserdata/
+*.xcuserstate
+
+# 工具/会话临时目录（不应进入版本库）
+.box-agent/
+.box-agent-scratch/
