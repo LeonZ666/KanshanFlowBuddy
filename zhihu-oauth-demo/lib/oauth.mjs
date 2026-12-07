@@ -57,6 +57,16 @@ function equal(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRateLimitError(error) {
+  if (error?.status === 429) return true;
+  const message = String(error?.message || '').toLowerCase();
+  return message.includes('second limit exceeded') || message.includes('429');
+}
+
 function firstItem(payload) {
   return Array.isArray(payload?.Data?.Items) ? payload.Data.Items[0] || null : null;
 }
@@ -228,6 +238,7 @@ export function createOAuth(config) {
     if (!accessSecret) throw new Error('开放平台 Access Secret 未配置');
     const context = {};
     const results = [];
+    let requestCount = 0;
     for (const definition of userInterfaces) {
       let query = { Limit: '1' };
       if (definition.id === 'contents') query = { ...query, ContentType: 'all', Offset: '0', SortField: 'ts', SortOrder: 'desc' };
@@ -239,13 +250,23 @@ export function createOAuth(config) {
         }
         query = { ...query, FavlistUrlToken: String(context.favlistToken), Offset: '0' };
       }
-      try {
-        const payload = await runCurl(userRequestConfig(
-          accessSecret,
-          current.token,
-          `https://developer.zhihu.com${definition.endpoint}?${new URLSearchParams(query)}`,
-        ));
+      if (requestCount > 0) await delay(1100);
+      requestCount += 1;
+      const endpointUrl = `https://developer.zhihu.com${definition.endpoint}?${new URLSearchParams(query)}`;
+      const fetchInterface = async () => {
+        const payload = await runCurl(userRequestConfig(accessSecret, current.token, endpointUrl));
         if (payload?.Code !== 0) throw payloadError(payload, '用户数据接口失败');
+        return payload;
+      };
+      try {
+        let payload;
+        try {
+          payload = await fetchInterface();
+        } catch (error) {
+          if (!isRateLimitError(error)) throw error;
+          await delay(1200);
+          payload = await fetchInterface();
+        }
         const item = firstItem(payload);
         if (definition.id === 'favlists' && item?.UrlToken) context.favlistToken = item.UrlToken;
         results.push({ ...definition, status: item ? 'success' : 'empty', item, message: item ? null : '接口成功但没有数据。' });

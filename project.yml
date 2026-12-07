@@ -59,6 +59,7 @@ targets:
       base:
         PRODUCT_NAME: KanshanFlowBuddy
         PRODUCT_BUNDLE_IDENTIFIER: com.kanshan.FlowBuddy
+        KANSHAN_OAUTH_BACKEND_URL: "https://kanshan-oauth.szwlai.app"
         INFOPLIST_FILE: Sources/Resources/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: Sources/App/AudioTapBridge.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
