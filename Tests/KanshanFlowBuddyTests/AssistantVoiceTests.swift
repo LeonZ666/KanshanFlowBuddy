@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import KanshanFlowBuddy
 
@@ -14,5 +15,50 @@ final class AssistantVoiceTests: XCTestCase {
     func testDoesNotTreatWordsFromTheUtteranceAsAnInterruption() {
         XCTAssertFalse(AssistantVoice.isInterruption("停一下", spoken: "说「停一下」可以暂停。"))
         XCTAssertFalse(AssistantVoice.isInterruption("看山停止播报", spoken: "请说：看山，停止播报。"))
+    }
+
+    @MainActor
+    func testAudioInputValidationFailsSafelyWithoutInputDevice() {
+        let voice = AssistantVoice(hasAudioInputDevice: { false })
+        XCTAssertFalse(voice.validateAudioInputForCapture())
+
+        var capturedError: String?
+        voice.onError = { capturedError = $0 }
+        voice.listen()
+        XCTAssertNotNil(capturedError)
+    }
+
+    @MainActor
+    func testAudioInputValidationFailsWhenFormatsAreInvalid() {
+        let voice = AssistantVoice(
+            hasAudioInputDevice: { true },
+            hasValidInputFormats: { _ in false }
+        )
+        XCTAssertFalse(voice.validateAudioInputForCapture())
+
+        if let validFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1) {
+            XCTAssertTrue(AssistantVoice.isValidAudioFormat(validFormat))
+        }
+    }
+
+    @MainActor
+    func testSpeakDegradesSafelyWithoutAudioInputDevice() {
+        let voice = AssistantVoice(hasAudioInputDevice: { false })
+        var receivedError: String?
+        voice.onError = { receivedError = $0 }
+
+        voice.speak("测试安全降级") {}
+        voice.stopSpeaking()
+
+        XCTAssertNil(receivedError)
+    }
+
+    func testObjCAudioTapBridgeCatchesNSExceptionAndReturnsError() {
+        let unattachedPlayer = AVAudioPlayerNode()
+        var tapError: NSError?
+        let installed = KFBInstallAudioTapSafely(unattachedPlayer, 0, 1024, nil, { _, _ in }, &tapError)
+
+        XCTAssertFalse(installed)
+        XCTAssertNotNil(tapError)
     }
 }

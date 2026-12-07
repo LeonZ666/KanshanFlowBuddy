@@ -50,14 +50,28 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
     private var queuedBuffers = 0
     private var synthesisFinished = false
     private var hasTap = false
+    private let hasAudioInputDevice: @MainActor () -> Bool
+    private let hasValidInputFormats: @MainActor (AVAudioInputNode) -> Bool
     var onPartial: ((String) -> Void)?
     var onTurn: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
-    override init() {
+    init(
+        hasAudioInputDevice: @escaping @MainActor () -> Bool = { AVCaptureDevice.default(for: .audio) != nil },
+        hasValidInputFormats: @escaping @MainActor (AVAudioInputNode) -> Bool = { input in
+            AssistantVoice.isValidAudioFormat(input.inputFormat(forBus: 0))
+                && AssistantVoice.isValidAudioFormat(input.outputFormat(forBus: 0))
+        }
+    ) {
+        self.hasAudioInputDevice = hasAudioInputDevice
+        self.hasValidInputFormats = hasValidInputFormats
         super.init()
         synthesizer.delegate = self
         engine.attach(player)
+    }
+
+    static func isValidAudioFormat(_ format: AVAudioFormat) -> Bool {
+        format.sampleRate > 0 && format.channelCount > 0
     }
 
     func authorize() async -> Bool {
@@ -76,13 +90,30 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         guard beginCapture(recognizer, mode: .conversation) else {
-            onError?("找不到可用的麦克风，或麦克风启动失败。")
             return
         }
         scheduleTimeout(seconds: 45, generation: generation)
     }
 
+    func validateAudioInputForCapture() -> Bool {
+        guard hasAudioInputDevice() else { return false }
+        let input = engine.inputNode
+        return Self.isValidAudioFormat(input.inputFormat(forBus: 0))
+            && Self.isValidAudioFormat(input.outputFormat(forBus: 0))
+            && hasValidInputFormats(input)
+    }
+
     private func beginCapture(_ recognizer: SFSpeechRecognizer, mode: CaptureMode) -> Bool {
+        guard validateAudioInputForCapture() else {
+            if case .conversation = mode {
+                onError?("未检测到可用的麦克风输入设备，请检查音频输入后重试")
+            }
+            return false
+        }
+
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         switch mode {
@@ -95,13 +126,16 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
             request.contextualStrings = Self.interruptionPhrases
         }
 
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
-
         let capture = AudioCaptureRequest(value: request)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+        var tapError: NSError?
+        let installed = KFBInstallAudioTapSafely(input, 0, 1024, format, { @Sendable buffer, _ in
             capture.value.append(buffer)
+        }, &tapError)
+        guard installed else {
+            if case .conversation = mode {
+                onError?("找不到可用的麦克风，或麦克风启动失败。")
+            }
+            return false
         }
         hasTap = true
         do {
@@ -109,6 +143,9 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
             try engine.start()
         } catch {
             stopListening()
+            if case .conversation = mode {
+                onError?("找不到可用的麦克风，或麦克风启动失败。")
+            }
             return false
         }
 
@@ -226,7 +263,8 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         // or a voice-processing route, use ordinary playback and manual stop.
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition,
               SFSpeechRecognizer.authorizationStatus() == .authorized,
-              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              validateAudioInputForCapture() else {
             synthesizer.speak(message)
             return
         }

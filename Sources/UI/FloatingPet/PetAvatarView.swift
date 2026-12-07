@@ -146,6 +146,7 @@ public struct PetAvatarView: View {
 }
 
 /// Visual-only reactions. This view never opens a session or starts audio.
+@MainActor
 struct LivingKanshanView: View {
     enum Activity: Equatable {
         case resting, listening, thinking, speaking, paused
