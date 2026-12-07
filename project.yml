@@ -37,7 +37,7 @@ targets:
       path: Sources/Resources/Info.plist
       properties:
         # 由 XcodeGen 统一生成，避免手工改 Info.plist 被 generate 覆盖
-        CFBundleDisplayName: "看山·破局搭子"
+        CFBundleDisplayName: "看山智能搭子"
         CFBundleDevelopmentRegion: "zh_CN"
         CFBundleIconName: AppIcon
         KanshanOAuthBackendURL: "$(KANSHAN_OAUTH_BACKEND_URL)"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 看山·破局搭子 — Universal (arm64 + x86_64) Release 打包脚本
+# 看山智能搭子 — Universal (arm64 + x86_64) Release 打包脚本
 #
 # 关键点：
 #  1) Apple Silicon 要求可执行文件至少有 ad-hoc 签名，否则直接 "Killed: 9"；
@@ -17,7 +17,7 @@ cd "$ROOT_DIR"
 DERIVED_DATA="$ROOT_DIR/.build-release"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="KanshanFlowBuddy"
-VOLUME_NAME="看山·破局搭子"
+VOLUME_NAME="看山智能搭子"
 
 echo "1. 生成 Xcode 工程..."
 xcodegen generate
@@ -75,7 +75,7 @@ ln -s /Applications "$DMG_STAGING/Applications"
 
 # 评委首次打开必读：未公证应用的绕过步骤
 cat > "$DMG_STAGING/首次打开必读.txt" <<'GUIDE'
-看山·破局搭子（Kanshan FlowBuddy）— 首次打开必读
+看山智能搭子（Kanshan FlowBuddy）— 首次打开必读
 ==================================================
 
 本安装包为黑客松参赛作品，使用 ad-hoc 签名、未经 Apple 公证。
@@ -95,7 +95,7 @@ macOS 首次打开时可能提示「无法验证开发者」或「已损坏」�
 启动后不会出现在 Dock，请查看屏幕顶部菜单栏的「✨ 看山」，
 以及桌面右下角（或屏幕顶部中央）的刘看山。
 
-快速体验：按 ⌥Space（Option + Space）立即召集知乎微型圆桌。
+快速体验：按 ⌥Space（Option + Space）立即唤醒看山智能搭子语音助手。
 不配置知乎密钥也能完整走通 3 个内置场景。
 GUIDE
 

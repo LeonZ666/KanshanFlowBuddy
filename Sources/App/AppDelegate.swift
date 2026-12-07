@@ -43,7 +43,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "看山·破局搭子")
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "看山智能搭子")
             button.title = " 看山"
         }
         item.menu = buildAppMenu()
@@ -235,7 +235,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出 看山·破局搭子", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 看山智能搭子", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
