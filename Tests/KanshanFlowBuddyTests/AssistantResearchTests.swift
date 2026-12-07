@@ -48,6 +48,21 @@ final class AssistantResearchTests: XCTestCase {
         XCTAssertEqual(plan.clarification, "你想写给谁？")
     }
 
+    func testPlanWithDirectChatReplySkipsZhihuSearch() {
+        let plan = AssistantResearch.decodePlan(#"{"queries":[],"chatReply":"下午好呀，随时可以聊聊。"}"#)
+        XCTAssertTrue(plan.queries.isEmpty)
+        XCTAssertEqual(plan.chatReply, "下午好呀，随时可以聊聊。")
+        XCTAssertNil(plan.clarification)
+    }
+
+    func testCleanSpokenTextStripsMarkdownNoise() {
+        let cleaned = AssistantResearch.cleanSpokenText("## 你好\n**下午好呀**，随时找我`聊`。")
+        XCTAssertFalse(cleaned.contains("##"))
+        XCTAssertFalse(cleaned.contains("**"))
+        XCTAssertFalse(cleaned.contains("`"))
+        XCTAssertTrue(cleaned.contains("下午好呀"))
+    }
+
     func testReplyPreservesBracesAndEscapedQuotesInsideDraft() throws {
         let raw = #"回答如下：{"spoken":"这是结果","draft":"结构示例 {键：\"值\"}"} }"#
         let reply = try AssistantResearch.decodeReply(raw, evidenceCount: 0)

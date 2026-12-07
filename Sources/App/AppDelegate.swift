@@ -14,6 +14,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var screenChangeObserver: NSObjectProtocol?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return
+        }
         NSApp.setActivationPolicy(.accessory)
 
         setupMenuBar()
@@ -171,7 +174,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     @objc private func openSettingsWindow() {
         if settingsWindow == nil {
-            let hosting = NSHostingController(rootView: QuickConfigView(coordinator: coordinator))
+            let hosting = NSHostingController(rootView: QuickConfigView(coordinator: coordinator, session: assistant))
             let window = NSWindow(contentViewController: hosting)
             window.title = "看山设置"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

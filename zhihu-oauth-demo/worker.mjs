@@ -219,6 +219,7 @@ export class KanshanOAuthDO {
     this.sessions = new Map();
     this.pending = new Map();
     this.tickets = new Map();
+    this.desktopSessions = new Map();
   }
 
   getRedirectUri() {
@@ -520,6 +521,8 @@ export class KanshanOAuthDO {
     const handoffCode = randomBase64Url(32);
     this.tickets.set(await sha256Base64Url(handoffCode), {
       accountID,
+      token,
+      accessSecret,
       expiresAt: expiresAtSec,
       state: attempt.state,
       challenge: attempt.challenge,
@@ -546,7 +549,66 @@ export class KanshanOAuthDO {
       throw invalid('DESKTOP_TICKET_INVALID', '登录码已过期或无法验证，请重新授权。');
     }
     this.tickets.delete(key);
-    return { accountID: ticket.accountID, sessionToken: randomBase64Url(32), expiresAt: ticket.expiresAt };
+    const sessionToken = randomBase64Url(32);
+    const sessionKey = await sha256Base64Url(sessionToken);
+    if (this.desktopSessions.size >= MAX_PENDING) {
+      const oldestKey = this.desktopSessions.keys().next().value;
+      if (oldestKey) this.desktopSessions.delete(oldestKey);
+    }
+    this.desktopSessions.set(sessionKey, {
+      accountID: ticket.accountID,
+      token: ticket.token,
+      accessSecret: ticket.accessSecret,
+      expiresAt: ticket.expiresAt,
+    });
+    return { accountID: ticket.accountID, sessionToken, expiresAt: ticket.expiresAt };
+  }
+
+  async desktopContext(request) {
+    const auth = request.headers.get('authorization') || '';
+    const match = auth.match(/^Bearer\s+([A-Za-z0-9._~-]{16,128})$/);
+    if (!match) throw invalid('DESKTOP_TICKET_INVALID', '缺少有效的桌面登录会话。');
+    const sessionKey = await sha256Base64Url(match[1]);
+    const session = this.desktopSessions.get(sessionKey);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!session || session.expiresAt <= nowSec) {
+      this.desktopSessions.delete(sessionKey);
+      throw invalid('DESKTOP_TICKET_INVALID', '桌面登录会话已过期，请重新用知乎登录。');
+    }
+
+    const extractItems = (payload) => {
+      const list = Array.isArray(payload?.Data?.Items) ? payload.Data.Items : [];
+      return list.slice(0, 5).map((item) => ({
+        title: String(item?.Title || item?.Fullname || item?.Name || '').trim(),
+        summary: String(item?.Excerpt || item?.Description || item?.Content || '').trim().slice(0, 140),
+        url: String(item?.Url || item?.Link || '').trim(),
+      })).filter((entry) => entry.title || entry.summary);
+    };
+
+    const fetchBucket = async (endpoint) => {
+      try {
+        const payload = await fetchJson(`https://developer.zhihu.com${endpoint}?Page=1&PageSize=5`, {
+          method: 'GET',
+          headers: this.userHeaders(session.accessSecret, session.token),
+        }, { timeoutMs: 12000 });
+        return extractItems(payload);
+      } catch {
+        return [];
+      }
+    };
+
+    const [contents, favlists, collections] = await Promise.all([
+      fetchBucket('/api/v1/user/contents'),
+      fetchBucket('/api/v1/user/favlists'),
+      fetchBucket('/api/v1/user/collections'),
+    ]);
+    return {
+      ok: true,
+      accountID: session.accountID,
+      contents,
+      favlists,
+      collections,
+    };
   }
 
   async fetch(request) {
@@ -581,6 +643,13 @@ export class KanshanOAuthDO {
         try {
           const body = await exchangeBody(request);
           return jsonResponse(200, await this.exchangeDesktop(body));
+        } catch (error) {
+          return desktopError(error);
+        }
+      }
+      if (request.method === 'GET' && url.pathname === '/api/desktop/context') {
+        try {
+          return jsonResponse(200, await this.desktopContext(request));
         } catch (error) {
           return desktopError(error);
         }

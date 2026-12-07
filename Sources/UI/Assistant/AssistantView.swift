@@ -108,21 +108,33 @@ private struct AssistantContent: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                if session.draft.isEmpty {
-                    AssistantWelcome(message: session.message, transcript: session.transcript, activity: session.petActivity)
-                        .frame(minHeight: max(0, geometry.size.height - 20))
-                } else {
+            if session.draft.isEmpty && session.turns.isEmpty {
+                ScrollView {
+                    AssistantWelcome(
+                        title: session.welcomeTitle,
+                        message: session.message,
+                        transcript: session.transcript,
+                        activity: session.petActivity
+                    )
+                    .frame(minHeight: max(0, geometry.size.height - 20))
+                }
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .defaultScrollAnchor(.top)
+            } else if session.draft.isEmpty {
+                AssistantConversation(session: session)
+            } else {
+                ScrollView {
                     AssistantDraft(session: session)
                 }
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .defaultScrollAnchor(.top)
             }
-            .contentMargins(.horizontal, 32, for: .scrollContent)
-            .defaultScrollAnchor(.top)
         }
     }
 }
 
 private struct AssistantWelcome: View {
+    let title: String
     let message: String
     let transcript: String
     let activity: LivingKanshanView.Activity
@@ -133,8 +145,8 @@ private struct AssistantWelcome: View {
                 .padding(9)
                 .assistantGlassSurface(radius: 60)
                 .accessibilityHidden(true)
-            Text("想一起做点什么？")
-                .font(.system(size: 32, weight: .semibold))
+            Text(title)
+                .font(.system(size: 30, weight: .semibold))
             Text(message)
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
@@ -152,11 +164,136 @@ private struct AssistantWelcome: View {
     }
 }
 
-private struct AssistantDraft: View {
+private struct AssistantConversation: View {
     @ObservedObject var session: AssistantSession
 
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        LivingKanshanView(activity: session.petActivity, size: 44)
+                            .padding(4)
+                            .assistantGlassSurface(radius: 26)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("看山")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(statusSubtitle)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.bottom, 4)
+
+                    ForEach(session.turns.filter { !$0.text.isEmpty }) { turn in
+                        HStack {
+                            if turn.role == .user { Spacer(minLength: 56) }
+                            VStack(alignment: turn.role == .user ? .trailing : .leading, spacing: 5) {
+                                Text(turn.text)
+                                    .font(.system(size: 14.5))
+                                    .lineSpacing(5)
+                                    .textSelection(.enabled)
+                                    .foregroundStyle(turn.role == .user ? .white : .primary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        turn.role == .user
+                                            ? AnyShapeStyle(KanshanTheme.zhihuBlue)
+                                            : AnyShapeStyle(.background.opacity(0.76)),
+                                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    )
+                                    .overlay {
+                                        if turn.role == .assistant {
+                                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                .strokeBorder(.primary.opacity(0.07))
+                                        }
+                                    }
+                                if turn.usedZhihu {
+                                    Label("已参考知乎语料", systemImage: "sparkles")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 4)
+                                }
+                            }
+                            if turn.role == .assistant { Spacer(minLength: 56) }
+                        }
+                        .id(turn.id)
+                    }
+
+                    if session.phase == .processing {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(session.message)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.background.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .id("processing-indicator")
+                    } else if session.phase == .listening, !session.transcript.isEmpty {
+                        HStack {
+                            Spacer(minLength: 56)
+                            Text(session.transcript)
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .id("live-transcript")
+                    }
+                }
+                .frame(maxWidth: 650)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+            .contentMargins(.horizontal, 32, for: .scrollContent)
+            .onChange(of: session.turns.count) { _, _ in
+                if let lastID = session.turns.last?.id {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: session.phase) { _, phase in
+                if phase == .processing {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("processing-indicator", anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+
+    private var statusSubtitle: String {
+        switch session.phase {
+        case .listening: "正在听你说…"
+        case .processing: session.message
+        case .speaking: "正在回应你…"
+        case .idle, .paused: "随时可以接着聊"
+        }
+    }
+}
+
+private struct AssistantDraft: View {
+    @ObservedObject var session: AssistantSession
+    @State private var expandedSourceIDs: Set<URL> = []
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                Label("看山归纳与交付稿", systemImage: "doc.text")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("回到聊天", systemImage: "bubble.left.and.bubble.right", action: session.dismissDraftToChat)
+                    .assistantGlassButton()
+            }
+
             if !session.transcript.isEmpty {
                 Text(session.transcript)
                     .font(.subheadline)
@@ -175,12 +312,48 @@ private struct AssistantDraft: View {
 
                 if !session.sources.isEmpty {
                     Divider()
-                    Text("知乎来源")
-                        .font(.subheadline.weight(.semibold))
+                    HStack {
+                        Text("知乎来源与原文摘录")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("共 \(session.sources.count) 条可核对来源")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(Array(session.sources.enumerated()), id: \.element.id) { index, source in
-                        Link(destination: source.url) {
-                            Label("[\(index + 1)] \(source.title) \(source.author)", systemImage: "arrow.up.right")
-                                .font(.callout)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Link(destination: source.url) {
+                                    Label(
+                                        "[\(index + 1)] \(source.title)\(source.author.isEmpty ? "" : " · \(source.author)")",
+                                        systemImage: "arrow.up.right"
+                                    )
+                                    .font(.callout)
+                                }
+                                Spacer(minLength: 8)
+                                if !source.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button(expandedSourceIDs.contains(source.id) ? "收起摘录" : "查看原文摘录") {
+                                        if expandedSourceIDs.contains(source.id) {
+                                            expandedSourceIDs.remove(source.id)
+                                        } else {
+                                            expandedSourceIDs.insert(source.id)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.caption)
+                                    .foregroundStyle(KanshanTheme.zhihuBlue)
+                                }
+                            }
+                            if expandedSourceIDs.contains(source.id) {
+                                Text(String(source.text.prefix(420)))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(4)
+                                    .textSelection(.enabled)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                            }
                         }
                     }
                 }
@@ -224,7 +397,7 @@ private struct AssistantComposer: View {
             HStack(spacing: 10) {
                 AssistantVoiceControl(session: session)
                 Divider().frame(height: 22)
-                TextField("输入文字", text: $session.typedText)
+                TextField("随便聊聊，或输入你想解决的问题", text: $session.typedText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 15))
                     .onSubmit(session.sendTyped)

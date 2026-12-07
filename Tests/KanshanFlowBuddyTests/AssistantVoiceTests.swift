@@ -61,4 +61,15 @@ final class AssistantVoiceTests: XCTestCase {
         XCTAssertFalse(installed)
         XCTAssertNotNil(tapError)
     }
+
+    @MainActor
+    func testPrepareSpeechSegmentsCleansMarkdownAndSplitsNaturally() {
+        let raw = "## 下午好呀！**有什么想聊的**[1]，或者看这里 https://zhihu.com/question/1 ？尽管吩咐。"
+        let segments = AssistantVoice.prepareSpeechSegments(raw)
+        XCTAssertEqual(segments.count, 3)
+        XCTAssertEqual(segments[0], "下午好呀！")
+        XCTAssertFalse(segments.joined().contains("**"))
+        XCTAssertFalse(segments.joined().contains("[1]"))
+        XCTAssertFalse(segments.joined().contains("https://"))
+    }
 }

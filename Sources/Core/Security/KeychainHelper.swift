@@ -6,11 +6,41 @@ import os
 public enum KeychainHelper {
     private static let service = "com.kanshan.FlowBuddy"
     private static let account = "zhihu_access_secret"
+    private static let onlineLLMAccount = "online_llm_api_key"
+    private static let onlineTTSAccount = "online_tts_api_key"
     private static let cache = OSAllocatedUnfairLock<[String: String?]>(initialState: [:])
 
     @discardableResult
     public static func saveAccessSecret(_ secret: String) -> Bool {
         save(secret, account: account)
+    }
+
+    @discardableResult
+    public static func saveOnlineLLMAPIKey(_ key: String) -> Bool {
+        save(key, account: onlineLLMAccount)
+    }
+
+    public static func loadOnlineLLMAPIKey() -> String? {
+        load(account: onlineLLMAccount)
+    }
+
+    @discardableResult
+    public static func deleteOnlineLLMAPIKey() -> Bool {
+        delete(account: onlineLLMAccount)
+    }
+
+    @discardableResult
+    public static func saveOnlineTTSAPIKey(_ key: String) -> Bool {
+        save(key, account: onlineTTSAccount)
+    }
+
+    public static func loadOnlineTTSAPIKey() -> String? {
+        load(account: onlineTTSAccount)
+    }
+
+    @discardableResult
+    public static func deleteOnlineTTSAPIKey() -> Bool {
+        delete(account: onlineTTSAccount)
     }
 
     @discardableResult

@@ -2,7 +2,7 @@ import AVFoundation
 import Speech
 
 @MainActor
-final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
+final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     private enum CaptureMode {
         case conversation
         case interruption(spoken: String)
@@ -14,41 +14,19 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         let value: SFSpeechAudioBufferRecognitionRequest
     }
 
-    // The renderer's buffer is copied before crossing its callback queue.
-    private struct RenderedBuffer: @unchecked Sendable {
-        let value: AVAudioPCMBuffer
-
-        nonisolated init?(copying input: AVAudioPCMBuffer) {
-            guard let output = AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: input.frameLength) else {
-                return nil
-            }
-            output.frameLength = input.frameLength
-            let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input.audioBufferList))
-            let destination = UnsafeMutableAudioBufferListPointer(output.mutableAudioBufferList)
-            guard source.count == destination.count else { return nil }
-            for index in source.indices {
-                guard let from = source[index].mData, let to = destination[index].mData else { return nil }
-                to.copyMemory(from: from, byteCount: Int(source[index].mDataByteSize))
-            }
-            value = output
-        }
-    }
-
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
     private let synthesizer = AVSpeechSynthesizer()
+    private let onlineSpeech = OnlineSpeechService()
+    private var audioPlayer: AVAudioPlayer?
+    private var speechTask: Task<Void, Never>?
+    private var speechGeneration = UUID()
     private var recognition: SFSpeechRecognitionTask?
     private var timeout: Task<Void, Never>?
     private var generation = UUID()
     private var lastText = ""
-    private var utterance: AVSpeechUtterance?
+    private var pendingUtteranceIDs: Set<ObjectIdentifier> = []
     private var speakingFinished: (() -> Void)?
-    private var renderTask: Task<Void, Never>?
-    private var renderDeadline: Task<Void, Never>?
-    private var bufferedSpeech = false
-    private var queuedBuffers = 0
-    private var synthesisFinished = false
     private var hasTap = false
     private let hasAudioInputDevice: @MainActor () -> Bool
     private let hasValidInputFormats: @MainActor (AVAudioInputNode) -> Bool
@@ -67,7 +45,6 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         self.hasValidInputFormats = hasValidInputFormats
         super.init()
         synthesizer.delegate = self
-        engine.attach(player)
     }
 
     static func isValidAudioFormat(_ format: AVAudioFormat) -> Bool {
@@ -119,7 +96,7 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         switch mode {
         case .conversation:
             request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-            request.contextualStrings = ["看山", "知乎", "Markdown", "纯文本", "确认保存", "结束对话"]
+            request.contextualStrings = ["看山", "知乎", "你好", "下午好", "早上好", "Markdown", "确认保存", "结束对话"]
         case .interruption:
             guard recognizer.supportsOnDeviceRecognition else { return false }
             request.requiresOnDeviceRecognition = true
@@ -167,11 +144,45 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         return true
     }
 
+    private func startInterruptionMonitorIfAvailable(spoken: String) {
+        guard let recognizer,
+              recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition,
+              SFSpeechRecognizer.authorizationStatus() == .authorized,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            return
+        }
+        _ = beginCapture(recognizer, mode: .interruption(spoken: spoken))
+    }
+
+    private func receiveInterruption(_ text: String?, spoken: String, isFinal: Bool, failed: Bool, generation id: UUID) {
+        guard let text, Self.isInterruption(text, spoken: spoken) else {
+            lastText = ""
+            timeout?.cancel()
+            timeout = nil
+            if failed || isFinal { stopListening() }
+            return
+        }
+        if isFinal {
+            finishSpeaking()
+        } else if text != lastText {
+            lastText = text
+            timeout?.cancel()
+            timeout = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+                guard let self, self.generation == id, self.lastText == text else { return }
+                self.finishSpeaking()
+            }
+        }
+    }
+
     private func receive(_ text: String?, isFinal: Bool, failed: Bool, generation id: UUID) {
         if let text, !text.isEmpty, text != lastText {
             lastText = text
             onPartial?(text)
-            scheduleTimeout(seconds: 1.65, generation: id)
+            let compactCount = ConversationRouter.normalize(text).count
+            let silenceWindow = compactCount <= 6 ? 0.95 : 1.35
+            scheduleTimeout(seconds: silenceWindow, generation: id)
         }
         if isFinal, !lastText.isEmpty {
             submit()
@@ -191,27 +202,6 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         let candidate = normalized(transcript)
         guard Self.interruptionPhrases.contains(candidate) else { return false }
         return !normalized(spoken).contains(candidate)
-    }
-
-    private func receiveInterruption(_ text: String?, spoken: String, isFinal: Bool, failed: Bool, generation id: UUID) {
-        guard let text, Self.isInterruption(text, spoken: spoken) else {
-            lastText = ""
-            timeout?.cancel()
-            timeout = nil
-            if failed || isFinal { stopListening(keepEngine: true) }
-            return
-        }
-        if isFinal {
-            finishSpeaking()
-        } else if text != lastText {
-            lastText = text
-            timeout?.cancel()
-            timeout = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
-                guard let self, self.generation == id, self.lastText == text else { return }
-                self.finishSpeaking()
-            }
-        }
     }
 
     private func scheduleTimeout(seconds: Double, generation id: UUID) {
@@ -235,14 +225,10 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stopListening() {
-        stopListening(keepEngine: false)
-    }
-
-    private func stopListening(keepEngine: Bool) {
         generation = UUID()
         timeout?.cancel()
         timeout = nil
-        if !keepEngine { engine.stop() }
+        engine.stop()
         if hasTap {
             engine.inputNode.removeTap(onBus: 0)
             hasTap = false
@@ -252,116 +238,176 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
         lastText = ""
     }
 
-    func speak(_ text: String, completion: @escaping () -> Void) {
+    /// 优先使用在线神经语音 / OpenAI 兼容 TTS 播放自然音色，失败时自动无感回退到本机系统语音
+    func speak(
+        _ text: String,
+        options: OnlineSpeechService.RequestOptions? = nil,
+        onSourceResolved: ((String) -> Void)? = nil,
+        completion: @escaping () -> Void
+    ) {
         stopListening()
         stopSpeaking()
-        let message = makeUtterance(text)
-        utterance = message
+        let segments = Self.prepareSpeechSegments(text)
+        guard !segments.isEmpty else {
+            completion()
+            return
+        }
+        let cleanText = segments.joined(separator: " ")
+        let effectiveOptions = options ?? OnlineSpeechService.RequestOptions(engineMode: .system)
         speakingFinished = completion
+        let currentGen = speechGeneration
 
-        // Keep interruption recognition local. Without on-device Chinese speech
-        // or a voice-processing route, use ordinary playback and manual stop.
-        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition,
-              SFSpeechRecognizer.authorizationStatus() == .authorized,
-              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-              validateAudioInputForCapture() else {
-            synthesizer.speak(message)
-            return
-        }
-        do {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
-        } catch {
-            synthesizer.speak(message)
+        if effectiveOptions.engineMode == .system {
+            onSourceResolved?("本机系统语音")
+            startInterruptionMonitorIfAvailable(spoken: cleanText)
+            speakLocally(segments: segments, speechRate: effectiveOptions.speechRate)
             return
         }
 
-        bufferedSpeech = true
-        let id = ObjectIdentifier(message)
-        let (stream, continuation) = AsyncStream<RenderedBuffer>.makeStream()
-        renderDeadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            self?.fallbackPlayback(id: id)
-        }
-        renderTask = Task { [weak self] in
-            var converter: AVAudioConverter?
-            var started = false
-            for await rendered in stream {
-                guard let self, !Task.isCancelled, self.utterance.map(ObjectIdentifier.init) == id else { return }
-                if converter == nil {
-                    guard let format = AVAudioFormat(standardFormatWithSampleRate: rendered.value.format.sampleRate,
-                                                     channels: rendered.value.format.channelCount),
-                          let audioConverter = AVAudioConverter(from: rendered.value.format, to: format) else {
-                        self.fallbackPlayback(id: id)
-                        return
-                    }
-                    converter = audioConverter
-                    self.engine.connect(self.player, to: self.engine.mainMixerNode, format: format)
-                    guard self.beginCapture(recognizer, mode: .interruption(spoken: text)) else {
-                        self.fallbackPlayback(id: id)
-                        return
-                    }
+        speechTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let audioData = try await self.onlineSpeech.synthesize(text: cleanText, options: effectiveOptions)
+                guard !Task.isCancelled, self.speechGeneration == currentGen else { return }
+                let player = try AVAudioPlayer(data: audioData)
+                player.delegate = self
+                player.prepareToPlay()
+                self.audioPlayer = player
+                if !player.play() {
+                    self.audioPlayer = nil
+                    onSourceResolved?("在线播放失败，已回退本机语音")
+                    self.startInterruptionMonitorIfAvailable(spoken: cleanText)
+                    self.speakLocally(segments: segments, speechRate: effectiveOptions.speechRate)
+                } else {
+                    let label = effectiveOptions.engineMode == .edgeNeural
+                        ? "在线神经语音（\(effectiveOptions.edgeVoice.displayName)）"
+                        : "OpenAI 兼容 TTS"
+                    onSourceResolved?(label)
+                    self.startInterruptionMonitorIfAvailable(spoken: cleanText)
                 }
-                guard let converter, converter.inputFormat == rendered.value.format,
-                      let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat,
-                                                   frameCapacity: rendered.value.frameLength) else {
-                    self.fallbackPlayback(id: id)
-                    return
-                }
-                do {
-                    try converter.convert(to: output, from: rendered.value)
-                } catch {
-                    self.fallbackPlayback(id: id)
-                    return
-                }
-                self.queuedBuffers += 1
-                self.player.scheduleBuffer(output, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-                    Task { @MainActor [weak self] in self?.playedBuffer(id: id) }
-                }
-                if !started {
-                    self.renderDeadline?.cancel()
-                    self.renderDeadline = nil
-                    self.player.play()
-                    started = true
-                }
+            } catch {
+                guard !Task.isCancelled, self.speechGeneration == currentGen else { return }
+                onSourceResolved?("在线语音暂不可用，已回退本机语音")
+                self.startInterruptionMonitorIfAvailable(spoken: cleanText)
+                self.speakLocally(segments: segments, speechRate: effectiveOptions.speechRate)
             }
-            guard let self, !Task.isCancelled, self.utterance.map(ObjectIdentifier.init) == id else { return }
-            if started {
-                self.synthesisFinished = true
-                if self.queuedBuffers == 0 { self.finishSpeaking() }
-            } else {
-                self.fallbackPlayback(id: id)
-            }
-        }
-        synthesizer.write(message) { @Sendable audio in
-            guard let pcm = audio as? AVAudioPCMBuffer, pcm.frameLength > 0,
-                  let copied = RenderedBuffer(copying: pcm) else {
-                continuation.finish()
-                return
-            }
-            continuation.yield(copied)
         }
     }
 
-    private func makeUtterance(_ text: String) -> AVSpeechUtterance {
+    private func speakLocally(segments: [String], speechRate: Double) {
+        let voice = Self.preferredChineseVoice()
+        for (index, segment) in segments.enumerated() {
+            let utterance = makeUtterance(
+                segment,
+                voice: voice,
+                speechRate: speechRate,
+                isLast: index == segments.count - 1
+            )
+            pendingUtteranceIDs.insert(ObjectIdentifier(utterance))
+            synthesizer.speak(utterance)
+        }
+    }
+
+    /// 优先选择系统已下载的高品质 / 增强 / Siri 中文语音
+    static func preferredChineseVoice(
+        from voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices()
+    ) -> AVSpeechSynthesisVoice? {
+        let chineseVoices = voices.filter { voice in
+            let lang = voice.language.lowercased()
+            let id = voice.identifier.lowercased()
+            return lang.hasPrefix("zh") && !id.contains("eloquence") && !id.contains("novelty")
+        }
+        let best = chineseVoices.max { lhs, rhs in
+            voiceScore(lhs) < voiceScore(rhs)
+        }
+        return best ?? AVSpeechSynthesisVoice(language: "zh-CN")
+    }
+
+    private static func voiceScore(_ voice: AVSpeechSynthesisVoice) -> Int {
+        var score = 0
+        let lang = voice.language.lowercased()
+        let id = voice.identifier.lowercased()
+        if lang == "zh-cn" || lang == "zh_cn" {
+            score += 100
+        } else if lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
+            score += 20
+        }
+        switch voice.quality {
+        case .premium:
+            score += 80
+        case .enhanced:
+            score += 50
+        default:
+            break
+        }
+        if id.contains("siri") {
+            score += 45
+        }
+        if id.contains("tingting") || id.contains("yuna") || id.contains("meijia") {
+            score += 5
+        }
+        return score
+    }
+
+    /// 清洗 Markdown 符号、引用角标与裸链接，并按中文句末标点切分为自然短句
+    static func prepareSpeechSegments(_ text: String) -> [String] {
+        var cleaned = text
+            .replacingOccurrences(of: #"(?i)https?://\S+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\[[0-9]+\]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "```", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: #"(?m)^\s*#{1,6}\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^\s*[-*•]\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !cleaned.isEmpty else { return [] }
+        cleaned = cleaned.replacingOccurrences(of: "\r\n", with: "\n")
+
+        let terminators: Set<Character> = ["。", "！", "？", "；", "!", "?", "\n"]
+        var segments: [String] = []
+        var current = ""
+
+        for ch in cleaned {
+            if ch == "\n" {
+                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { segments.append(piece) }
+                current = ""
+                continue
+            }
+            current.append(ch)
+            if terminators.contains(ch) {
+                let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { segments.append(piece) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { segments.append(tail) }
+        return segments
+    }
+
+    static func systemSpeechRate(for multiplier: Double) -> Float {
+        let clamped = min(max(multiplier, 0.75), 1.35)
+        let mapped = Float(0.48 * clamped)
+        return min(max(mapped, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+    }
+
+    private func makeUtterance(
+        _ text: String,
+        voice: AVSpeechSynthesisVoice?,
+        speechRate: Double,
+        isLast: Bool
+    ) -> AVSpeechUtterance {
         let message = AVSpeechUtterance(string: text)
-        message.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        message.voice = voice ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        message.rate = Self.systemSpeechRate(for: speechRate)
+        message.pitchMultiplier = 1.0
+        message.preUtteranceDelay = 0
+        message.postUtteranceDelay = isLast ? 0 : 0.08
         return message
-    }
-
-    private func playedBuffer(id: ObjectIdentifier) {
-        guard bufferedSpeech, utterance.map(ObjectIdentifier.init) == id else { return }
-        queuedBuffers -= 1
-        if queuedBuffers == 0, synthesisFinished { finishSpeaking() }
-    }
-
-    private func fallbackPlayback(id: ObjectIdentifier) {
-        guard bufferedSpeech, let message = utterance, ObjectIdentifier(message) == id else { return }
-        let completion = speakingFinished
-        stopSpeaking()
-        let fallback = makeUtterance(message.speechString)
-        utterance = fallback
-        speakingFinished = completion
-        synthesizer.speak(fallback)
     }
 
     private func finishSpeaking() {
@@ -371,29 +417,40 @@ final class AssistantVoice: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stopSpeaking() {
-        utterance = nil
+        speechGeneration = UUID()
+        speechTask?.cancel()
+        speechTask = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
+        stopListening()
+        pendingUtteranceIDs.removeAll()
         speakingFinished = nil
-        renderTask?.cancel()
-        renderTask = nil
-        renderDeadline?.cancel()
-        renderDeadline = nil
-        if bufferedSpeech {
-            bufferedSpeech = false
-            player.stop()
-            stopListening()
-            engine.disconnectNodeOutput(player)
-            try? engine.inputNode.setVoiceProcessingEnabled(false)
-        }
-        queuedBuffers = 0
-        synthesisFinished = false
         synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, self.audioPlayer.map(ObjectIdentifier.init) == id else { return }
+            self.finishSpeaking()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, self.audioPlayer.map(ObjectIdentifier.init) == id else { return }
+            self.finishSpeaking()
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         let id = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
-            guard let self, !self.bufferedSpeech, self.utterance.map(ObjectIdentifier.init) == id else { return }
-            self.finishSpeaking()
+            guard let self, self.pendingUtteranceIDs.remove(id) != nil else { return }
+            if self.pendingUtteranceIDs.isEmpty {
+                self.finishSpeaking()
+            }
         }
     }
 }

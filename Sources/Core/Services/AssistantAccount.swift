@@ -12,6 +12,39 @@ final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextPr
         let expiresAt: Double
     }
 
+    struct UserContextItem: Codable, Equatable, Sendable {
+        let title: String
+        let summary: String
+        let url: String
+    }
+
+    struct UserContext: Codable, Equatable, Sendable {
+        let contents: [UserContextItem]
+        let favlists: [UserContextItem]
+        let collections: [UserContextItem]
+
+        var isEmpty: Bool {
+            contents.isEmpty && favlists.isEmpty && collections.isEmpty
+        }
+
+        func promptSummary(limit: Int = 5) -> String {
+            var lines: [String] = []
+            if !contents.isEmpty {
+                let titles = contents.prefix(limit).map(\.title).filter { !$0.isEmpty }
+                if !titles.isEmpty { lines.append("近期知乎创作：\(titles.joined(separator: "；"))") }
+            }
+            if !collections.isEmpty {
+                let titles = collections.prefix(limit).map(\.title).filter { !$0.isEmpty }
+                if !titles.isEmpty { lines.append("近期知乎收藏：\(titles.joined(separator: "；"))") }
+            }
+            if !favlists.isEmpty {
+                let titles = favlists.prefix(limit).map(\.title).filter { !$0.isEmpty }
+                if !titles.isEmpty { lines.append("收藏夹：\(titles.joined(separator: "、"))") }
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
     private static let keychainAccount = "assistant.zhihu.session"
     private static let callbackScheme = "kanshan-assistant"
     private var webSession: ASWebAuthenticationSession?
@@ -26,10 +59,33 @@ final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextPr
     }()
 
     var accountID: String? {
+        currentIdentity?.accountID
+    }
+
+    private var currentIdentity: Identity? {
         guard let stored = KeychainHelper.load(account: Self.keychainAccount),
               let identity = try? JSONDecoder().decode(Identity.self, from: Data(stored.utf8)),
               identity.expiresAt > Date().timeIntervalSince1970 else { return nil }
-        return identity.accountID
+        return identity
+    }
+
+    func fetchUserContext() async -> UserContext? {
+        guard let backend, let identity = currentIdentity, !identity.sessionToken.isEmpty else {
+            return nil
+        }
+        var request = URLRequest(
+            url: backend.appendingPathComponent("api/desktop/context"),
+            timeoutInterval: 15
+        )
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(identity.sessionToken)", forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return try? JSONDecoder().decode(UserContext.self, from: data)
+        } catch {
+            return nil
+        }
     }
 
     func login(completion: @escaping (String?) -> Void) {
