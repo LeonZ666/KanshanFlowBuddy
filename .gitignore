@@ -8,3 +8,8 @@ KanshanFlowBuddy.xcodeproj/xcuserdata/
 # 工具/会话临时目录（不应进入版本库）
 .box-agent/
 .box-agent-scratch/
+
+# 仅本机使用的联调凭证
+.env
+.env.*
+!.env.example

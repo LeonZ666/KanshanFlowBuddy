@@ -1,0 +1,65 @@
+import XCTest
+@testable import KanshanFlowBuddy
+
+final class AssistantResearchTests: XCTestCase {
+    func testFencedPlanIgnoresUnrelatedObjectsAndTrailingBraces() {
+        let raw = """
+        {"metadata":"unrelated"}
+        ```json
+        {"queries":["采访经验"],"file":"采访.md","saveOnly":false}
+        ```
+        附注 }
+        """
+        let plan = AssistantResearch.decodePlan(raw)
+        XCTAssertEqual(plan.queries, ["采访经验"])
+        XCTAssertEqual(plan.file, "采访.md")
+        XCTAssertNil(plan.clarification)
+    }
+
+    func testInvalidPlanCannotChooseFilesOrSave() {
+        let plan = AssistantResearch.decodePlan(#"{"queries":"找采访经验","file":"笔记.md","saveName":"结果.md"}"#)
+        XCTAssertTrue(plan.queries.isEmpty)
+        XCTAssertNil(plan.file)
+        XCTAssertNil(plan.saveName)
+        XCTAssertEqual(plan.saveOnly, false)
+        XCTAssertNotNil(plan.clarification)
+    }
+
+    func testPartialPlanWithOnlyClarificationIsUseful() {
+        let plan = AssistantResearch.decodePlan(#"{"clarification":"你想写给谁？"}"#)
+        XCTAssertTrue(plan.queries.isEmpty)
+        XCTAssertEqual(plan.clarification, "你想写给谁？")
+    }
+
+    func testReplyPreservesBracesAndEscapedQuotesInsideDraft() throws {
+        let raw = #"回答如下：{"spoken":"这是结果","draft":"结构示例 {键：\"值\"}"} }"#
+        let reply = try AssistantResearch.decodeReply(raw, evidenceCount: 0)
+        XCTAssertEqual(reply.spoken, "这是结果")
+        XCTAssertEqual(reply.draft, #"结构示例 {键："值"}"#)
+    }
+
+    func testDraftWithoutSpokenTextGetsSimplePresentation() throws {
+        let reply = try AssistantResearch.decodeReply(##"{"draft":"# 文案"}"##, evidenceCount: 0)
+        XCTAssertFalse(reply.spoken.isEmpty)
+        XCTAssertEqual(reply.draft, "# 文案")
+    }
+
+    func testPlainTextReplyAllowedWithKnownCitationOnly() throws {
+        let raw = "参考这项经验 [1]，先列出三个采访问题。"
+        let reply = try AssistantResearch.decodeReply(raw, evidenceCount: 1)
+        XCTAssertEqual(reply.draft, raw)
+        XCTAssertThrowsError(try AssistantResearch.decodeReply(raw, evidenceCount: 0))
+        XCTAssertThrowsError(try AssistantResearch.decodeReply("详见 https://zhihu.com/question/123", evidenceCount: 1))
+    }
+
+    func testIncompleteJSONDoesNotBecomeDraft() {
+        XCTAssertThrowsError(try AssistantResearch.decodeReply(#"{"spoken":"还在写"#, evidenceCount: 0))
+    }
+
+    func testAssistantErrorDoesNotClaimAnOfflineExample() {
+        let error = AssistantResearchError.request(.drafting, ZhihuAPIError.invalidResponse("provider detail"))
+        XCTAssertTrue(error.localizedDescription.contains("生成回复"))
+        XCTAssertFalse(error.localizedDescription.contains("离线示例"))
+        XCTAssertFalse(error.localizedDescription.contains("provider detail"))
+    }
+}

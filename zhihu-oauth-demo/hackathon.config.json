@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "projectName": "Kanshan FlowBuddy OAuth",
+  "projectSlug": "kanshan-flowbuddy-oauth",
+  "oauth": {
+    "enabled": true,
+    "appId": "1742",
+    "redirectUri": null,
+    "credentialService": "zhihu-hackathon:kanshan-flowbuddy-oauth:1ff842c196",
+    "credentialAccount": "oauth-app-key"
+  },
+  "host": "127.0.0.1",
+  "port": 4173
+}

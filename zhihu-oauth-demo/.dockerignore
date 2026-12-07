@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!package.json
+!hackathon.config.json
+!server.mjs
+!lib/
+!lib/oauth.mjs
+!lib/desktop-oauth.mjs
+!public/
+!public/index.html
+!public/styles.css
+!public/app.js

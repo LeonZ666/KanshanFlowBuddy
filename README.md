@@ -9,7 +9,7 @@
 
 ### 知乎登录联调
 
-构建变量 `KANSHAN_OAUTH_BACKEND_URL` 指向 HTTPS 登录后端的基础路径。项目当前提供 macOS 登录客户端，真实登录需要已注册的知乎 OAuth 应用和配套后端。知乎应用密钥由该后端保管。
+[知乎 OAuth 联调服务](zhihu-oauth-demo/README.md) 位于独立子目录。构建变量 `KANSHAN_OAUTH_BACKEND_URL` 指向部署后 HTTPS 服务的基础路径。真实登录需要知乎开放平台登记同一个公网回调地址，并由用户完成授权。知乎应用密钥由后端保管。
 
 - `GET /start` 接收 `state` 和基于 SHA-256 的 `code_challenge`。后端负责打开知乎授权、绑定并校验授权流程，使用已注册的回调交换知乎授权码并取得稳定账号标识。
 - 成功后回跳 `kanshan-assistant://oauth/callback?code=…&state=…`。这里的 `code` 是应用后端签发的短效、一次性登录码。

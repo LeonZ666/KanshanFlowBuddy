@@ -118,7 +118,7 @@ final class AssistantAccount: NSObject, ASWebAuthenticationPresentationContextPr
 
 @MainActor
 final class AssistantMemory {
-    struct Record: Codable {
+    struct Record: Codable, Equatable {
         let task: String
         let filename: String
         let sources: [URL]
@@ -126,8 +126,35 @@ final class AssistantMemory {
 
     struct Project: Codable {
         var preferences: [String] = []
-        var latest: Record?
+        var deliveries: [Record] = []
+        var latest: Record? { deliveries.last }
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case preferences, deliveries, latest
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            preferences = try container.decodeIfPresent([String].self, forKey: .preferences) ?? []
+            if let stored = try container.decodeIfPresent([Record].self, forKey: .deliveries) {
+                deliveries = stored
+            } else if let legacy = try container.decodeIfPresent(Record.self, forKey: .latest) {
+                deliveries = [legacy]
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(preferences, forKey: .preferences)
+            try container.encode(deliveries, forKey: .deliveries)
+        }
     }
+
+    private let root: URL?
+
+    init(root: URL? = nil) { self.root = root }
 
     func load(account: String, directory: URL) throws -> Project {
         let file = try storageURL(account: account, directory: directory)
@@ -144,13 +171,27 @@ final class AssistantMemory {
         try JSONEncoder().encode(project).write(to: file, options: .atomic)
     }
 
+    func delete(account: String, directory: URL) throws {
+        let file = try storageURL(account: account, directory: directory)
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch CocoaError.fileNoSuchFile {
+            // Removing an already absent project is successful.
+        }
+    }
+
     private func storageURL(account: String, directory: URL) throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
+        let memoryRoot: URL
+        if let root {
+            memoryRoot = root
+        } else {
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+            memoryRoot = support.appendingPathComponent("KanshanFlowBuddy/Memory", isDirectory: true)
+        }
         let accountKey = digest(account)
         let projectKey = digest(directory.resolvingSymlinksInPath().standardizedFileURL.path)
-        return support.appendingPathComponent("KanshanFlowBuddy/Memory", isDirectory: true)
-            .appendingPathComponent(accountKey, isDirectory: true)
+        return memoryRoot.appendingPathComponent(accountKey, isDirectory: true)
             .appendingPathComponent("\(projectKey).json")
     }
 

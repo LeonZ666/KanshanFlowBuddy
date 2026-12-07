@@ -129,31 +129,52 @@ final class AssistantSession: ObservableObject {
     private func handleMemoryCommand(_ command: String) -> Bool {
         let query = ["你记住了什么", "查看项目记忆"].contains(command)
         let reset = command == "删除本项目记忆"
+        let restore = ["恢复上次稿件", "打开上次稿件", "接着改上次那版", "接着改上次的稿"].contains(command)
         let write = command.hasPrefix("记住") || command.hasPrefix("更正项目偏好")
-        guard query || reset || write else { return false }
+        guard query || reset || restore || write else { return false }
         guard let accountID = account.accountID, let folder = workspace.root else {
             report("请先用知乎账号登录并选择项目目录。")
             return true
         }
         do {
-            var project = try memory.load(account: accountID, directory: folder)
-            if query {
-                let latest = project.latest.map { "最近交付：\($0.filename)。" } ?? "暂无交付记录。"
-                report(latest + (project.preferences.isEmpty ? "暂无项目约定。" : project.preferences.joined(separator: "；")))
-            } else {
-                if reset {
-                    project = .init()
-                } else {
-                    let prefix = command.hasPrefix("记住") ? "记住" : "更正项目偏好"
-                    let preference = String(command.dropFirst(prefix.count))
-                        .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-                    guard !preference.isEmpty else { report("你希望我记住什么？"); return true }
-                    if prefix == "更正项目偏好" { project.preferences = [] }
-                    project.preferences.append(preference)
-                }
-                try memory.save(project, account: accountID, directory: folder)
-                report(reset ? "已清除这个项目的记忆。" : "已记到这个项目。")
+            if reset {
+                try memory.delete(account: accountID, directory: folder)
+                report("已清除这个项目的记忆。")
+                return true
             }
+            var project = try memory.load(account: accountID, directory: folder)
+            if restore {
+                guard let delivery = project.latest else {
+                    report("这个项目还没有交付记录。")
+                    return true
+                }
+                do {
+                    let previousDraft = try workspace.read(delivery.filename)
+                    sourceText = previousDraft
+                    draft = previousDraft
+                    sources = []
+                    savedFile = nil
+                    taskSummary = delivery.task
+                    report("已打开\(delivery.filename)。你想从哪里继续改？")
+                } catch {
+                    report("找不到上次保存的稿件。请检查文件是否仍在授权目录。")
+                }
+                return true
+            }
+            if query {
+                let filenames = project.deliveries.suffix(3).reversed().map(\.filename)
+                let recent = filenames.isEmpty ? "暂无交付记录。" : "最近交付：\(filenames.joined(separator: "、"))。"
+                report(recent + (project.preferences.isEmpty ? "暂无项目约定。" : project.preferences.joined(separator: "；")))
+                return true
+            }
+            let prefix = command.hasPrefix("记住") ? "记住" : "更正项目偏好"
+            let preference = String(command.dropFirst(prefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            guard !preference.isEmpty else { report("你希望我记住什么？"); return true }
+            if prefix == "更正项目偏好" { project.preferences = [] }
+            if !project.preferences.contains(preference) { project.preferences.append(preference) }
+            try memory.save(project, account: accountID, directory: folder)
+            report("已记到这个项目。")
         } catch {
             report("项目记忆暂时无法读取或保存。")
         }
@@ -222,8 +243,8 @@ final class AssistantSession: ObservableObject {
                 try await self.process(spoken, secret: secret, id: id)
             } catch {
                 guard self.requestID == id, !Task.isCancelled else { return }
-                if let apiError = error as? ZhihuAPIError {
-                    self.report(apiError.userFacingReason)
+                if let researchError = error as? AssistantResearchError {
+                    self.report(researchError.localizedDescription)
                 } else if let workspaceError = error as? AssistantWorkspace.WorkspaceError {
                     self.report(workspaceError.localizedDescription)
                 } else {
@@ -247,7 +268,7 @@ final class AssistantSession: ObservableObject {
         授权目录中的文件：\(files.prefix(150).joined(separator: "、"))
         当前稿件：\(draft)
         项目偏好：\(project?.preferences.joined(separator: "、") ?? "")
-        最近交付文件：\(project?.latest?.filename ?? "")
+        最近交付文件（由新到旧）：\(project?.deliveries.suffix(3).reversed().map(\.filename).joined(separator: "、") ?? "")
         最近对话：\(history.suffix(8).joined(separator: "\n"))
         """
         let plan = try await research.plan(context: context, model: model, secret: secret)
@@ -316,7 +337,7 @@ final class AssistantSession: ObservableObject {
             if let accountID = account.accountID, let folder = workspace.root {
                 do {
                     var project = try memory.load(account: accountID, directory: folder)
-                    project.latest = .init(task: taskSummary, filename: file.lastPathComponent, sources: sources.map(\.url))
+                    project.deliveries.append(.init(task: taskSummary, filename: file.lastPathComponent, sources: sources.map(\.url)))
                     try memory.save(project, account: accountID, directory: folder)
                 } catch {
                     result += "交付记录未能保存。"
